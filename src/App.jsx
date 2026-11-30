@@ -372,6 +372,29 @@ function ObsPanel({ showToast }) {
   );
 }
 
+// Janela para dar nome a uma playlist. O app do PC (Electron) não suporta window.prompt().
+function NameDialog({ title, placeholder, confirmLabel, onConfirm, onClose }) {
+  const [name, setName] = useState('');
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const submit = e => { e.preventDefault(); const n = name.trim(); if (n) onConfirm(n); };
+  return (
+    <div className="dialog-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <form className="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" onSubmit={submit}>
+        <h2 id="dialog-title">{title}</h2>
+        <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder={placeholder} maxLength={100} aria-label={title} />
+        <div className="dialog-actions">
+          <button type="button" className="ghost" onClick={onClose}>Cancelar</button>
+          <button className="btn" disabled={!name.trim()}>{confirmLabel}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function DlBadge({ id, done, progress }) {
   if (done) return <span className="dl-badge done" title="Baixada"><CircleCheckBig size={13} /></span>;
   if (typeof progress === 'number') return <span className="dl-badge" title="Baixando"><LoaderCircle size={13} className="spin" /> {Math.round(progress * 100)}%</span>;
@@ -835,10 +858,12 @@ export default function App() {
   const toggleLib = t => setLibrary(l => (l.some(x => x.id === t.id) ? l.filter(x => x.id !== t.id) : [t, ...l]));
   const addToPlaylist = (pid, t) => setPlaylists(ps => ps.map(p => p.id === pid && !p.tracks.some(x => x.id === t.id) ? { ...p, tracks: [...p.tracks, t] } : p));
   const removeFromPlaylist = (pid, tid) => setPlaylists(ps => ps.map(p => p.id === pid ? { ...p, tracks: p.tracks.filter(x => x.id !== tid) } : p));
-  const newPlaylist = () => {
-    const name = prompt('Nome da playlist:'); if (!name) return;
+  const [namingPlaylist, setNamingPlaylist] = useState(false);
+  const newPlaylist = () => setNamingPlaylist(true);
+  const createPlaylist = name => {
     const p = { id: crypto.randomUUID(), name, tracks: [] };
     setPlaylists(ps => [...ps, p]); setView({ type: 'playlist', id: p.id });
+    setNamingPlaylist(false);
   };
   const deletePlaylist = id => { if (confirm('Excluir playlist?')) { setPlaylists(ps => ps.filter(p => p.id !== id)); setView({ type: 'library' }); } };
 
@@ -976,6 +1001,8 @@ export default function App() {
         </>}
       </main>
 
+      {namingPlaylist && <NameDialog title="Nova playlist" placeholder="Nome da playlist" confirmLabel="Criar"
+        onConfirm={createPlaylist} onClose={() => setNamingPlaylist(false)} />}
       {karaoke && current && <Karaoke track={current} lyrics={lyrics} time={player.time} onSeek={player.seek} onClose={() => setKaraoke(false)} />}
 
       <footer className={`bar ${current ? "" : "empty"}`}>
