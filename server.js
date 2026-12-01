@@ -1,7 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import yts from 'yt-search';
 import { Client } from '@xhayper/discord-rpc';
 import { fileURLToPath } from 'node:url';
 
@@ -29,11 +28,7 @@ app.get('/api/search', async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) return res.json([]);
   try {
-    const r = await yts(q);
-    res.json(r.videos.slice(0, 25).map(v => ({
-      id: v.videoId, title: v.title, author: v.author?.name || '',
-      duration: v.seconds, thumbnail: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
-    })));
+    res.json((await ytSearchVideos(q)).slice(0, 25));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -131,13 +126,10 @@ const homeCache = new Map();
 async function searchCached(q) {
   const hit = homeCache.get(q);
   if (hit && Date.now() - hit.t < 30 * 60 * 1000) return hit.v;
-  const r = await yts(q);
-  let vids = r.videos.filter(x => x.seconds > 60 && x.seconds < 1500);
-  if (vids.length < 6) vids = r.videos.filter(x => x.seconds > 60);
-  const v = vids.slice(0, 12).map(x => ({
-    id: x.videoId, title: x.title, author: x.author?.name || '',
-    duration: x.seconds, thumbnail: `https://i.ytimg.com/vi/${x.videoId}/hqdefault.jpg`,
-  }));
+  const all = await ytSearchVideos(q);
+  let vids = all.filter(x => x.duration > 60 && x.duration < 1500);
+  if (vids.length < 6) vids = all.filter(x => x.duration > 60);
+  const v = vids.slice(0, 12);
   homeCache.set(q, { t: Date.now(), v });
   return v;
 }
@@ -149,12 +141,10 @@ async function searchPlaylistsCached(q) {
   const key = 'pl:' + q;
   const hit = homeCache.get(key);
   if (hit && Date.now() - hit.t < 30 * 60 * 1000) return hit.v;
-  const r = await yts(q);
-  const v = r.playlists.filter(p => isOpenableList(p.listId)).slice(0, 6).map(p => ({
-    listId: p.listId, kind: listKind(p.listId, p.title),
+  const v = (await ytSearchPlaylists(q)).filter(p => isOpenableList(p.listId)).slice(0, 6).map(p => ({
+    ...p, kind: listKind(p.listId, p.title),
     title: p.title.replace(/^(album|álbum)\s*[-–:]\s*/i, ''),
-    author: /subscribers|inscritos/i.test(p.author?.name || '') ? '' : (p.author?.name || ''),
-    count: p.videoCount || 0, thumbnail: p.thumbnail || p.image,
+    author: /subscribers|inscritos/i.test(p.author) ? '' : p.author,
   }));
   homeCache.set(key, { t: Date.now(), v });
   return v;
@@ -162,6 +152,36 @@ async function searchPlaylistsCached(q) {
 
 let ytPromise;
 const getYT = () => (ytPromise ||= import('youtubei.js').then(({ Innertube }) => Innertube.create({ retrieve_player: false, lang: 'pt', location: 'BR' })));
+// Busca pela API interna do YouTube (youtubei.js). Substitui o yt-search, que lia a página de
+// resultados e parou de funcionar quando o YouTube passou a mandar cabeçalhos grandes demais
+// ("Parse Error: Header overflow").
+async function ytSearchVideos(q) {
+  const yt = await getYT();
+  const r = await yt.search(q, { type: 'video' });
+  return (r.results || [])
+    .filter(n => n.type === 'Video' && n.id && !n.is_live && !n.is_upcoming)
+    .map(n => ({
+      id: n.id, title: n.title?.toString() || '', author: n.author?.name || '',
+      duration: n.duration?.seconds || 0, thumbnail: `https://i.ytimg.com/vi/${n.id}/hqdefault.jpg`,
+    }));
+}
+async function ytSearchPlaylists(q) {
+  const yt = await getYT();
+  const r = await yt.search(q, { type: 'playlist' });
+  return (r.results || [])
+    .filter(n => n.type === 'LockupView' && n.content_type === 'PLAYLIST' && n.content_id)
+    .map(n => {
+      const thumb = n.content_image?.primary_thumbnail || n.content_image;
+      const badge = (thumb?.overlays || []).flatMap(o => o.badges || []).map(b => b.text || '').find(t => /\d/.test(t)) || '';
+      const rows = n.metadata?.metadata?.metadata_rows || [];
+      return {
+        listId: n.content_id, title: n.metadata?.title?.toString() || '',
+        author: rows[0]?.metadata_parts?.[0]?.text?.toString() || '',
+        count: parseInt(badge.replace(/\D/g, ''), 10) || 0,
+        thumbnail: thumb?.image?.[0]?.url || '',
+      };
+    });
+}
 const parseDur = s => (s ? String(s).split(':').reduce((a, b) => a * 60 + (+b || 0), 0) : 0);
 function parsePlaylistItem(v) {
   if (v.type === 'LockupView') {
